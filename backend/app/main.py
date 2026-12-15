@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from .schemas import QueryRequest, DocumentRequest, CompareRequest
 from .orchestrator import Orchestrator
-from .storage import list_runs, load_documents, DATA_DIR
+from .storage import list_runs, load_documents, append_document, DATA_DIR
 
 app = FastAPI(title="StudentFlow", description="Evidence-first autonomous multi-agent research assistant")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:8000", "http://127.0.0.1:8000", "http://localhost:5173", "http://127.0.0.1:5173"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
@@ -124,16 +124,19 @@ async def mcp_tools():
 
 @app.get("/documents")
 def documents():
-    return {"count": len(load_documents()), "documents": load_documents()}
+    docs = load_documents()
+    return {"count": len(docs), "documents": docs}
 
 @app.post("/documents")
 def add_document(request: DocumentRequest):
-    docs = load_documents()
     document_id = "DOC-" + uuid.uuid4().hex[:8].upper()
     item = {"document_id": document_id, "title": request.title.strip(), "source": request.source.strip(), "text": request.text.strip()}
-    docs.append(item)
-    (DATA_DIR / "documents.json").write_text(json.dumps(docs, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"message": "Document added to the searchable corpus.", "document": item, "count": len(docs)}
+    try:
+        document, count, created = append_document(item)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Cannot update the corpus. Check document storage.") from exc
+    message = "Document added to the searchable corpus." if created else "Document already indexed."
+    return {"message": message, "document": document, "count": count, "created": created}
 
 # Serve the plain HTML/CSS/JavaScript interface from the same Python app.
 STATIC_DIR = Path(__file__).resolve().parent / "static"
