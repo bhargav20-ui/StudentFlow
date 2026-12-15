@@ -1,3 +1,5 @@
+from threading import Lock
+from tempfile import NamedTemporaryFile
 import json, csv, os
 from pathlib import Path
 from datetime import datetime, timezone
@@ -21,6 +23,33 @@ def load_documents():
         return data if isinstance(data, list) else []
     except (OSError, json.JSONDecodeError):
         return []
+
+_document_lock = Lock()
+
+
+def append_document(item):
+    """Serialize writes within one server process and publish complete snapshots."""
+    path = DATA_DIR / "documents.json"
+    with _document_lock:
+        # Never use the empty read fallback to recover a corrupt or missing file.
+        docs = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(docs, list) or any(not isinstance(d, dict) for d in docs):
+            raise ValueError("Invalid document collection")
+        for doc in docs:
+            if all(doc.get(k) == item[k] for k in ("title", "source", "text")):
+                return doc, len(docs), False
+        docs.append(item)
+        with NamedTemporaryFile(dir=DATA_DIR, delete=False, mode="w", encoding="utf-8") as stream:
+            temp = Path(stream.name)
+            try:
+                json.dump(docs, stream, ensure_ascii=False, indent=2)
+                stream.close()
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+        return item, len(docs), True
+
+
 def save_run(result):
     (RESULTS_DIR / f"{result['run_id']}.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     path = RESULTS_DIR / "evaluation_results.csv"
