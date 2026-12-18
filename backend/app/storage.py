@@ -50,15 +50,35 @@ def append_document(item):
         return item, len(docs), True
 
 
+_run_lock = Lock()
+
+
 def save_run(result):
-    (RESULTS_DIR / f"{result['run_id']}.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    """Publish a complete JSON snapshot and align CSV values with the existing header."""
+    run_id = result["run_id"]
+    if not isinstance(run_id, str) or not run_id or not run_id.replace("-", "").replace("_", "").isalnum():
+        raise ValueError("Invalid run identifier")
+    row = {**result["metrics"], "run_id": run_id, "mode": result["mode"]}
     path = RESULTS_DIR / "evaluation_results.csv"
-    row = {"run_id":result["run_id"],"mode":result["mode"],**result["metrics"]}
-    exists = path.exists()
-    with path.open("a",newline="",encoding="utf-8") as f:
-        w=csv.DictWriter(f,fieldnames=list(row));
-        if not exists: w.writeheader()
-        w.writerow(row)
+    with _run_lock:
+        with NamedTemporaryFile(dir=RESULTS_DIR, delete=False) as handle:
+            temporary = Path(handle.name)
+        try:
+            temporary.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary.replace(RESULTS_DIR / f"{run_id}.json")
+        finally:
+            temporary.unlink(missing_ok=True)
+        with path.open("a+", newline="", encoding="utf-8") as stream:
+            stream.seek(0)
+            header = next(csv.reader(stream), None)
+            stream.seek(0, 2)
+            writer = csv.DictWriter(stream, fieldnames=header or ["run_id", "mode", *result["metrics"]], extrasaction="ignore")
+            if not header:
+                writer.writeheader()
+            # Extra metrics remain in the full JSON snapshot.
+            writer.writerow(row)
+
+
 def list_runs():
     out = []
     for path in RESULTS_DIR.glob("*.json"):
